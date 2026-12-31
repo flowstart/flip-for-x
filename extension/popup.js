@@ -4,11 +4,13 @@ const DEFAULTS = {
   openaiKey: '', openaiModel: 'gpt-6.2-sol', geminiKey: '', geminiModel: 'gemini-3.8-flash',
   deepseekKey: '', deepseekModel: 'deepseek-flash', customKey: '', customModel: '', customBase: '',
   customProviders: [], serviceOrder: null,
+  codexOn: false, codexModel: 'gpt-6.2-sol', claudecodeOn: false, claudecodeModel: 'sonnet', bridgePort: 0,
 };
-const BUILTINS = ['claude', 'openai', 'gemini', 'deepseek'];
+const BUILTINS = ['codex', 'claudecode', 'claude', 'openai', 'gemini', 'deepseek'];
+const LOCAL = ['codex', 'claudecode']; // 本机订阅：经本机助手调 Codex / Claude Code，打开开关就算配好
 const $ = (id) => document.getElementById(id);
 const set = (o) => chrome.storage.local.set(o);
-const NAMES = { claude: 'Claude', openai: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek', custom: '自定义' };
+const NAMES = { codex: 'Codex', claudecode: 'Claude Code', claude: 'Claude', openai: 'GPT', gemini: 'Gemini', deepseek: 'DeepSeek', custom: '自定义' };
 let cur = { ...DEFAULTS }; // 当前设置快照，渲染顺序/供应商列表时用
 
 // ---- 与 background 相同的迁移/排序口径（popup 不能直接 import 后台模块，这里保持一致） ----
@@ -35,6 +37,7 @@ function serviceName(id, customs) {
   return NAMES[id] || id;
 }
 function serviceReady(id, s, customs) {
+  if (LOCAL.includes(id)) return !!s[id + 'On'];
   if (id === 'claude') return !!s.apiKey;
   if (id.startsWith('custom:')) {
     const c = customs.find((x) => 'custom:' + x.id === id);
@@ -48,6 +51,7 @@ function serviceSub(id, s, customs) {
     return c ? (c.model || '还没填模型') : '';
   }
   if (id === 'claude') return s.readModel;
+  if (LOCAL.includes(id)) return '订阅额度 · ' + modelLabel(id, s[id + 'Model']);
   return s[id + 'Model'] || '';
 }
 
@@ -123,7 +127,7 @@ function showChain() {
     const e = document.createElement('div');
     e.className = 'hint';
     e.style.padding = '8px 0';
-    e.textContent = '还没有配好的服务。先给任意一个服务填上 key（自定义供应商填好接口地址和模型），它就会出现在这里排序。';
+    e.textContent = '还没有配好的服务。打开 Codex / Claude Code，或给任意一个服务填上 key（自定义供应商填好接口地址和模型），它就会出现在这里排序。';
     box.append(e);
     return;
   }
@@ -270,6 +274,8 @@ chrome.storage.local.get(DEFAULTS, (s) => {
     saveCustoms(customs, buildOrder(cur, customs));
   }
   for (const id of ['readOn', 'readZhEn', 'readEnZh', 'replyOn', 'blockOn', 'webOn']) $(id).checked = s[id] !== false;
+  for (const id of LOCAL) $(id + 'On').checked = !!s[id + 'On'];
+  loadBridge();
   showTop(s);
   showReplyLang(s.replyLang);
   showAuthors(s.keepAuthors);
@@ -321,3 +327,125 @@ $('test').addEventListener('click', async () => {
   if (r && r.ok) status(`${r.engine} · ${(r.ms / 1000).toFixed(1)} 秒 · 「${r.sample}」`, 'ok');
   else status((r && r.error) || '未知错误', 'err');
 });
+
+// ---------- 本机订阅：Codex / Claude Code ----------
+// 本机助手（仓库 bridge/flip-bridge.mjs）在 127.0.0.1 上提供 /status：能不能用、模型、订阅额度、token 用量
+const SVC = { codex: 'codex', claudecode: 'claude' }; // 设置里的服务 id → 本机助手里的名字
+const INSTALL_URL = 'https://github.com/flowstart/flip-for-x#用-codex--claude-code-的订阅额度';
+let bridge = null; // 最近一次 /status 的结果，null 表示没连上
+const CLAUDE_NAMES = { haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus' };
+function modelLabel(id, m) {
+  if (id === 'claudecode') return CLAUDE_NAMES[m] || m;
+  const hit = bridge && bridge.codex && (bridge.codex.models || []).find((x) => x.id === m);
+  return hit ? hit.name : m;
+}
+const port = () => cur.bridgePort || 47861;
+
+async function loadBridge() {
+  try {
+    const r = await fetch(`http://127.0.0.1:${port()}/status`, { cache: 'no-store' });
+    bridge = r.ok ? await r.json() : null;
+  } catch { bridge = null; }
+  for (const id of LOCAL) showLocal(id);
+  showChain();
+}
+
+const wan = (n) => (n >= 1e8 ? (n / 1e8).toFixed(1) + ' 亿' : n >= 1e4 ? (n / 1e4).toFixed(n >= 1e5 ? 0 : 1) + ' 万' : String(n || 0));
+function resetText(ts) {
+  if (!ts) return '';
+  const d = new Date(ts * 1000), now = new Date();
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const sameDay = (a, b) => a.toDateString() === b.toDateString();
+  if (sameDay(d, now)) return `今天 ${hm} 重置`;
+  if (sameDay(d, new Date(now.getTime() + 86400000))) return `明天 ${hm} 重置`;
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${hm} 重置`;
+}
+const WIN_NAMES = { five_hour: '5 小时', seven_day: '每周', seven_day_opus: '每周 Opus', seven_day_sonnet: '每周 Sonnet' };
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+function showLocal(id) {
+  const info = bridge && bridge[SVC[id]];
+  const st = document.querySelector(`[data-st="${id}"]`);
+  const body = document.querySelector(`[data-body="${id}"]`);
+  body.textContent = '';
+  if (!bridge) {
+    st.textContent = '本机助手没有运行';
+    const n = el('div', 'off-note', '');
+    n.append(el('span', '', '装好本机助手后重新打开这个面板'));
+    const b = el('button', '', '安装方法');
+    b.type = 'button';
+    b.addEventListener('click', () => chrome.tabs.create({ url: INSTALL_URL }));
+    n.append(b);
+    body.append(n);
+    return;
+  }
+  if (!info || !info.available) {
+    st.textContent = (info && info.error) || (id === 'codex' ? '这台电脑上没找到 Codex' : '这台电脑上没找到 Claude Code');
+    return;
+  }
+  const PLANS = { plus: 'Plus', pro: 'Pro', prolite: 'Pro Lite', team: 'Team', business: 'Business', enterprise: 'Enterprise', edu: 'Edu', free: 'Free' };
+  const plan = id === 'codex' && info.plan ? ` · ${PLANS[info.plan] || info.plan}` : '';
+  st.textContent = info.error ? `出错了：${info.error}` : `已连接${plan}`;
+
+  // 模型
+  body.append(el('div', 'sub-h', '模型'));
+  const chips = el('div', 'chips');
+  const curModel = cur[id + 'Model'];
+  const models = info.models && info.models.length ? info.models : [{ id: curModel, name: curModel }];
+  for (const m of models) {
+    const b = el('button', '', m.name);
+    b.type = 'button';
+    b.setAttribute('aria-pressed', String(m.id === curModel));
+    b.addEventListener('click', () => {
+      cur = { ...cur, [id + 'Model']: m.id };
+      set({ [id + 'Model']: m.id });
+      showLocal(id); showChain();
+    });
+    chips.append(b);
+  }
+  body.append(chips);
+
+  // 订阅额度
+  const wins = info.limits && info.limits.windows ? Object.entries(info.limits.windows) : [];
+  if (wins.length) {
+    const q = el('div', 'quota');
+    for (const [k, w] of wins) {
+      const pct = Math.round((w.used || 0) * 100);
+      q.append(el('span', '', WIN_NAMES[k] || k));
+      const bar = el('span', 'bar'); const fill = el('i', pct >= 80 ? 'hi' : '');
+      fill.style.width = Math.min(100, pct) + '%'; bar.append(fill); q.append(bar);
+      q.append(el('span', 'pct', `已用 ${pct}%`));
+      if (w.resetsAt) { q.append(el('span', '', '')); q.append(el('span', 'rs', resetText(w.resetsAt))); }
+    }
+    body.append(q);
+  }
+
+  // token 用量
+  const use = el('div', 'use');
+  for (const [label, u] of [['今天', info.today], ['近 7 天', info.week]]) {
+    const c = el('div');
+    c.append(el('b', '', wan((u && u.input || 0) + (u && u.output || 0))));
+    c.append(el('span', '', `${label} token · ${(u && u.requests) || 0} 次`));
+    c.title = u ? `输入 ${wan(u.input)}（其中缓存 ${wan(u.cached)}）· 输出 ${wan(u.output)}` : '';
+    use.append(c);
+  }
+  body.append(use);
+}
+
+for (const id of LOCAL) {
+  $(id + 'On').addEventListener('change', () => {
+    const on = $(id + 'On').checked;
+    const o = { [id + 'On']: on };
+    // 第一次打开时排到翻译服务顺序的最前面
+    if (on) {
+      const customs = migrateCustoms(cur);
+      const order = buildOrder(cur, customs).filter((x) => x !== id);
+      o.serviceOrder = [id, ...order];
+    }
+    cur = { ...cur, ...o };
+    set(o);
+    showChain();
+  });
+}
+// 面板开着时每 20 秒刷新一次额度和用量
+setInterval(() => { if (!$('tab-model').hidden) loadBridge(); }, 20000);

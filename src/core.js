@@ -179,7 +179,13 @@ export const PROVIDERS = {
   // 重发 0.4 秒就好（2026-12-08 实测 80 个并发请求卡 5 个），所以 3 秒没出字就重发，不干等 8 秒
   deepseek: { name: 'DeepSeek', base: 'https://api.deepseek.com', model: 'deepseek-flash', fast: { thinking: { type: 'disabled' } }, firstMs: 3000 },
   custom: { name: '自定义', base: '', model: '', fast: {} },
+  // 本机订阅：走 bridge/flip-bridge.mjs（本机助手），它再调本机已登录的 Codex / Claude Code，用订阅额度、不要 key。
+  // 每次翻译要开一个会话，正常 2–4 秒出第一个字，刚启动时更慢，所以给足 15 秒
+  codex: { name: 'Codex', path: 'codex', model: 'gpt-6.2-sol', fast: {}, firstMs: 15000, local: true },
+  claudecode: { name: 'Claude Code', path: 'claude', model: 'sonnet', fast: {}, firstMs: 15000, local: true },
 };
+export const BRIDGE_PORT = 47861;
+export const bridgeBase = (port, path) => `http://127.0.0.1:${port || BRIDGE_PORT}/${path}/v1`;
 
 async function oaiCall(cfg, system, user, { stream, signal, onText, extra }) {
   const r = await fetch(cfg.base.replace(/\/+$/, '') + '/chat/completions', {

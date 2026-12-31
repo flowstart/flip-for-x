@@ -53,7 +53,7 @@
   .empty { font-size:12px; color:var(--muted); width:100%; }
 
   .prov { display:grid; grid-template-columns:repeat(6,1fr); gap:6px; }
-  .prov button { grid-column:span 2; } .prov button:nth-child(n+4) { grid-column:span 3; }
+  .prov button { grid-column:span 3; } .prov button:nth-child(n+3) { grid-column:span 2; } .prov button:nth-child(n+6) { grid-column:span 3; }
   .prov button { border:1.5px solid transparent; background:#fff; border-radius:12px; padding:7px 0; font-size:13px; font-weight:600; cursor:pointer; box-shadow:0 1px 2px rgba(60,50,30,.06); }
   .prov button small { display:block; font-size:11px; color:var(--muted); font-weight:400; }
   .prov button[aria-pressed="true"] { border-color:var(--ink); }
@@ -87,6 +87,24 @@
   .cust .hd { display:flex; justify-content:space-between; align-items:center; padding:4px 0; }
   .cust .hd b { font-size:13px; }
   .del { border:0; background:none; color:#A1301A; cursor:pointer; font-size:12px; }
+  /* 本机订阅（Codex / Claude Code） */
+  .chips { display:flex; flex-wrap:wrap; gap:6px; padding:4px 0 10px; }
+  .chips button { border:1px solid #E4DFD4; background:#fff; border-radius:999px; font-size:12px; padding:3px 10px; cursor:pointer; color:var(--muted); }
+  .chips button[aria-pressed="true"] { border-color:var(--ink); background:var(--ink); color:#fff; font-weight:600; }
+  .chips button:focus-visible { outline:2px solid #E0B200; outline-offset:2px; }
+  .sub-h { font-size:12px; color:var(--muted); padding-top:9px; }
+  .quota { display:grid; grid-template-columns:auto 1fr auto; gap:6px 10px; align-items:center; font-size:12px; padding:8px 0 10px; border-top:1px solid var(--line); }
+  .quota .bar { height:6px; border-radius:3px; background:#EEEAE2; overflow:hidden; }
+  .quota .bar i { display:block; height:100%; background:var(--ink); border-radius:3px; }
+  .quota .bar i.hi { background:#C0392B; }
+  .quota .pct { font-variant-numeric:tabular-nums; font-weight:600; }
+  .quota .rs { grid-column:2 / 4; color:var(--muted); font-size:11px; margin-top:-4px; }
+  .use { display:flex; gap:8px; padding:8px 0 12px; border-top:1px solid var(--line); }
+  .use div { flex:1; background:#F7F5F0; border-radius:10px; padding:6px 9px; }
+  .use b { display:block; font-size:15px; font-variant-numeric:tabular-nums; }
+  .use span { font-size:11px; color:var(--muted); }
+  .off-note { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:12px; color:#A1301A; padding:2px 0 12px; }
+  .off-note button { border:0; background:var(--ink); color:#fff; border-radius:999px; font-size:12px; padding:4px 10px; cursor:pointer; flex:none; }
   .wide { width:100%; border:0; background:var(--ink); color:#fff; font-weight:600; border-radius:999px; padding:8px 0; cursor:pointer; margin:10px 0 4px; }
 </style>
 </head>
@@ -129,13 +147,23 @@
 
   <section id="tab-model" hidden>
     <div class="prov" id="provider">
+      <button data-v="codex">Codex<small>ChatGPT 订阅</small></button>
+      <button data-v="claudecode">Claude Code<small>Claude 订阅</small></button>
       <button data-v="claude">Claude<small>Anthropic</small></button>
       <button data-v="openai">GPT<small>OpenAI</small></button>
       <button data-v="gemini">Gemini<small>Google</small></button>
       <button data-v="deepseek">DeepSeek<small>深度求索</small></button>
       <button data-v="custom">自定义<small>兼容接口</small></button>
     </div>
-    <div class="card" data-p="claude">
+    <div class="card" data-p="codex" hidden>
+      <label class="row"><span class="t">用 Codex 翻译<small data-st="codex">检查中…</small></span><input type="checkbox" class="sw" id="codexOn"></label>
+      <div data-body="codex"></div>
+    </div>
+    <div class="card" data-p="claudecode" hidden>
+      <label class="row"><span class="t">用 Claude Code 翻译<small data-st="claudecode">检查中…</small></span><input type="checkbox" class="sw" id="claudecodeOn"></label>
+      <div data-body="claudecode"></div>
+    </div>
+    <div class="card" data-p="claude" hidden>
       <div class="fld"><label for="readModel">阅读用</label><select id="readModel">
         <option value="claude-opus-5-5:fast">Opus 5.5 快速模式</option>
         <option value="claude-opus-5-5">Opus 5.5 标准速度</option>

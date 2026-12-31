@@ -2,9 +2,10 @@
 // 排在前面的失效时后面的自动顶替；整条链都不可用时退到 Google 翻译。
 // 服务链（serviceOrder）里可以排：内置服务 claude / openai / gemini / deepseek，
 // 以及任意多个自定义供应商 custom:<id>（customProviders 列表，每条自带地址/模型/key）。
-import { makeClient, streamBatch, claudeReply, googleTranslate, PROVIDERS, oaiStreamBatch, oaiReply, wrongLang } from './core.js';
+import { makeClient, streamBatch, claudeReply, googleTranslate, PROVIDERS, oaiStreamBatch, oaiReply, wrongLang, bridgeBase } from './core.js';
 
-export const BUILTIN_ORDER = ['claude', 'openai', 'gemini', 'deepseek'];
+// codex / claudecode 是本机订阅（经本机助手调 Codex、Claude Code），打开开关才算配好
+export const BUILTIN_ORDER = ['codex', 'claudecode', 'claude', 'openai', 'gemini', 'deepseek'];
 
 const DEFAULTS = {
   readOn: true,
@@ -19,6 +20,9 @@ const DEFAULTS = {
   openaiKey: '', openaiModel: PROVIDERS.openai.model,
   geminiKey: '', geminiModel: PROVIDERS.gemini.model,
   deepseekKey: '', deepseekModel: PROVIDERS.deepseek.model,
+  codexOn: false, codexModel: PROVIDERS.codex.model,
+  claudecodeOn: false, claudecodeModel: PROVIDERS.claudecode.model,
+  bridgePort: 0, // 0 表示默认端口
   customKey: '', customModel: '', customBase: '', // 旧版单个自定义，仅作迁移来源
   customProviders: [], // [{id, name, base, model, key}]
   serviceOrder: null, // ['claude','openai',...,'custom:<id>']，null 表示还没迁移过
@@ -64,6 +68,10 @@ export function buildEngines(s) {
     } else {
       const def = PROVIDERS[id];
       if (!def) continue;
+      if (def.local) {
+        if (s[id + 'On']) engines.push({ id, name: def.name, p: 'oai', cfg: { provider: id, apiKey: '', model: s[id + 'Model'] || def.model, base: bridgeBase(s.bridgePort, def.path) } });
+        continue;
+      }
       const cfg = { provider: id, apiKey: s[id + 'Key'], model: s[id + 'Model'] || def.model, base: def.base };
       if (cfg.apiKey) engines.push({ id, name: def.name, p: 'oai', cfg });
     }
@@ -135,7 +143,7 @@ async function prune() {
   } catch {}
 }
 
-const notReady = (s) => (buildEngines(s).length ? '' : '没有可用的翻译服务：请在设置里给至少一个服务填上 API key（自定义供应商需填接口地址和模型）');
+const notReady = (s) => (buildEngines(s).length ? '' : '没有可用的翻译服务：请在设置里打开 Codex / Claude Code，或给至少一个服务填上 API key（自定义供应商需填接口地址和模型）');
 const retrySettings = (s, e) => (e.p === 'claude' && s.readModel.includes('haiku') ? { ...s, readModel: 'claude-sonnet-5-5' } : s);
 const readWith = (s, e, items, emit, opts) => (e.p === 'claude' ? streamBatch(getClient(s.apiKey), s.readModel, items, emit, opts) : oaiStreamBatch(e.cfg, items, emit, opts));
 const replyWith = (s, e, text, ctx) => (e.p === 'claude' ? claudeReply(getClient(s.apiKey), s.replyModel, text, ctx) : oaiReply(e.cfg, text, ctx));
