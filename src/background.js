@@ -23,6 +23,9 @@ const DEFAULTS = {
   codexOn: false, codexModel: PROVIDERS.codex.model,
   claudecodeOn: false, claudecodeModel: PROVIDERS.claudecode.model,
   bridgePort: 0, // 0 表示默认端口
+  // 网页翻译（右键 / 面板「翻译此页」/ 选中文字）单独选服务：'' 表示跟着翻译服务顺序走；
+  // 选了的服务排第一，失败了再按服务顺序顶替。webModel 只对 Codex / Claude Code 生效
+  webService: 'claudecode', webModel: 'haiku',
   customKey: '', customModel: '', customBase: '', // 旧版单个自定义，仅作迁移来源
   customProviders: [], // [{id, name, base, model, key}]
   serviceOrder: null, // ['claude','openai',...,'custom:<id>']，null 表示还没迁移过
@@ -77,6 +80,39 @@ export function buildEngines(s) {
     }
   }
   return engines;
+}
+
+// 网页翻译用的服务链：选中的服务排第一（Codex / Claude Code 不用打开开关也能被网页翻译选用），后面接原来的服务顺序
+export function buildWebEngines(s) {
+  const all = buildEngines(s);
+  if (!s.webService) return all;
+  const def = PROVIDERS[s.webService];
+  let first = null;
+  if (def && def.local) {
+    first = { id: s.webService, name: def.name, p: 'oai', cfg: { provider: s.webService, apiKey: '', model: s.webModel || s[s.webService + 'Model'] || def.model, base: bridgeBase(s.bridgePort, def.path) } };
+  } else {
+    first = all.find((e) => e.id === s.webService) || null;
+  }
+  return first ? [first, ...all.filter((e) => e.id !== first.id)] : all;
+}
+
+// 网页翻译可选的服务和模型（给网页上的高级选项、设置页用）。本机助手没开时不列 Codex / Claude Code。
+// Codex 不列 Astra（太重，翻译用不着）和 GPT-5.6-Luna（实测 30 多秒才出字）
+const CLAUDE_CODE_MODELS = [['haiku', 'Haiku'], ['sonnet', 'Sonnet'], ['opus', 'Opus']];
+async function webOptions(s) {
+  const opts = [{ svc: '', model: '', label: '跟随翻译服务顺序' }];
+  let st = null;
+  try {
+    const r = await fetch(`http://127.0.0.1:${s.bridgePort || 47861}/status`, { signal: AbortSignal.timeout(3000) });
+    if (r.ok) st = await r.json();
+  } catch {}
+  if (st && st.claude && st.claude.available) for (const [m, n] of CLAUDE_CODE_MODELS) opts.push({ svc: 'claudecode', model: m, label: `Claude Code · ${n}` });
+  if (st && st.codex && st.codex.available) for (const m of (st.codex.models || []).filter((x) => !/astra/i.test(x.id) && x.id !== 'gpt-5.6-luna')) opts.push({ svc: 'codex', model: m.id, label: `Codex · ${m.name}` });
+  for (const e of buildEngines(s)) if (!PROVIDERS[e.id] || !PROVIDERS[e.id].local) opts.push({ svc: e.id, model: '', label: e.name });
+  if (s.webService && !opts.some((o) => o.svc === s.webService && (o.model || '') === (s.webModel || ''))) {
+    opts.push({ svc: s.webService, model: s.webModel || '', label: `${(PROVIDERS[s.webService] || {}).name || s.webService}${s.webModel ? ' · ' + s.webModel : ''}` });
+  }
+  return opts;
 }
 
 async function settings() {
@@ -170,6 +206,8 @@ async function handle(msg) {
     return { text, engine: 'google', failed: firstName || undefined, error: firstErr || notReady(s) };
   }
 
+  if (msg.type === 'webOptions') return webOptions(s);
+
   if (msg.type === 'ping') {
     // 设置页「测试连接」：按链顺序测第一个可用服务
     if (!engines.length) return { ok: false, error: notReady(s) };
@@ -221,7 +259,7 @@ chrome.runtime.onConnect.addListener((port) => {
       post('partial', id, r);
     };
     let error;
-    const engines = buildEngines(s);
+    const engines = msg.web ? buildWebEngines(s) : buildEngines(s);
     if (!engines.length && items.some((it) => !sent.has(it.id))) error = notReady(s);
     // 服务链兜底：按顺序逐个服务尝试，只把还没译出的帖子交给下一个服务顶替
     for (const e of engines) {
@@ -250,7 +288,7 @@ chrome.runtime.onConnect.addListener((port) => {
 // 设置里的 webOn 关掉后，菜单整个撤掉。
 const MENUS = [
   { id: 'xbtw-normal', title: '翻译此页（只看中文）', contexts: ['page', 'frame', 'link', 'image', 'selection'] },
-  { id: 'xbtw-bilingual', title: '翻译此页（双语对照）', contexts: ['page', 'frame', 'link', 'image', 'selection'] },
+  { id: 'xbtw-bilingual', title: '翻译此页（中英对照）', contexts: ['page', 'frame', 'link', 'image', 'selection'] },
   { id: 'xbtw-selection', title: '翻译选中的文字', contexts: ['selection'] },
 ];
 let menuSync = Promise.resolve();
@@ -270,7 +308,7 @@ chrome.storage.onChanged.addListener((ch) => { if (ch.webOn) syncMenus(); });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (!tab || tab.id == null || tab.id < 0) return;
-  const mode = info.menuItemId === 'xbtw-normal' ? 'normal' : info.menuItemId === 'xbtw-bilingual' ? 'bilingual' : 'selection';
+  const mode = info.menuItemId === 'xbtw-normal' ? 'normal' : info.menuItemId === 'xbtw-bilingual' ? 'compare' : 'selection';
   // 选中文字在 iframe 里时注入到那个 iframe；拿不到它的权限（跨域 iframe）就退回顶层页面
   const frames = mode === 'selection' && info.frameId ? [info.frameId, 0] : [0];
   for (const frameId of frames) {

@@ -105,6 +105,8 @@
   .use span { font-size:11px; color:var(--muted); }
   .off-note { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:12px; color:#A1301A; padding:2px 0 12px; }
   .off-note button { border:0; background:var(--ink); color:#fff; border-radius:999px; font-size:12px; padding:4px 10px; cursor:pointer; flex:none; }
+  .pbtn { border:0; background:var(--ink); color:#fff; font-weight:600; font-size:13px; border-radius:999px; padding:6px 14px; cursor:pointer; flex:none; }
+  .pbtn:disabled { opacity:.5; cursor:default; }
   .wide { width:100%; border:0; background:var(--ink); color:#fff; font-weight:600; border-radius:999px; padding:8px 0; cursor:pointer; margin:10px 0 4px; }
 </style>
 </head>
@@ -130,7 +132,8 @@
       <label class="row"><span class="t">屏蔽脏话谩骂<small>人身攻击类帖子直接隐藏</small></span><input type="checkbox" class="sw" id="blockOn"></label>
     </div>
     <div class="card">
-      <label class="row"><span class="t">其他网页右键翻译<small>任意网页右键「反转X」：只看中文 / 双语对照 / 翻译选中文字</small></span><input type="checkbox" class="sw" id="webOn"></label>
+      <div class="row"><span class="t">翻译当前网页<small id="webNow">按上次的看法翻译，页面右下角可切换</small></span><button class="pbtn" id="translatePage" type="button">翻译此页</button></div>
+      <label class="row"><span class="t">右键菜单<small>任意网页右键「反转X」：只看中文 / 中英对照 / 翻译选中文字</small></span><input type="checkbox" class="sw" id="webOn"></label>
     </div>
     <div class="card">
       <div class="row" style="border:0;padding-bottom:6px"><span class="t">这些人的帖子不翻译<small>在某人主页点「这个账号的帖子都看原文」也会加进来</small></span></div>
@@ -141,6 +144,12 @@
       <div class="card">
         <label class="row"><span class="t">中文帖 → 英文<small>关掉后中文帖直接看原文</small></span><input type="checkbox" class="sw" id="readZhEn"></label>
         <label class="row"><span class="t">英文帖 → 中文<small>关掉后英文及其他语言帖直接看原文</small></span><input type="checkbox" class="sw" id="readEnZh"></label>
+      </div>
+      <div class="card" style="margin-top:12px">
+        <div class="sub-h">网页翻译 · 对照方式</div>
+        <div class="chips" id="webCompare"><button type="button" data-v="sentence">逐句对照</button><button type="button" data-v="paragraph">段落对照</button></div>
+        <div class="sub-h" style="padding-top:0">网页翻译 · 模型</div>
+        <div class="chips" id="webModels"></div>
       </div>
     </details>
   </section>

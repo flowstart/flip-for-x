@@ -5,6 +5,7 @@ const DEFAULTS = {
   deepseekKey: '', deepseekModel: 'deepseek-flash', customKey: '', customModel: '', customBase: '',
   customProviders: [], serviceOrder: null,
   codexOn: false, codexModel: 'gpt-6.2-sol', claudecodeOn: false, claudecodeModel: 'sonnet', bridgePort: 0,
+  webService: 'claudecode', webModel: 'haiku', webCompare: 'sentence', webLastMode: 'compare',
 };
 const BUILTINS = ['codex', 'claudecode', 'claude', 'openai', 'gemini', 'deepseek'];
 const LOCAL = ['codex', 'claudecode']; // 本机订阅：经本机助手调 Codex / Claude Code，打开开关就算配好
@@ -449,3 +450,47 @@ for (const id of LOCAL) {
 }
 // 面板开着时每 20 秒刷新一次额度和用量
 setInterval(() => { if (!$('tab-model').hidden) loadBridge(); }, 20000);
+
+// ---------- 网页翻译 ----------
+// 「翻译此页」：打开面板时浏览器给了当前标签页的临时权限（activeTab），直接把网页翻译脚本注入进去
+$('translatePage').addEventListener('click', async () => {
+  const btn = $('translatePage');
+  btn.disabled = true;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab || tab.id == null) throw new Error('没有找到当前网页');
+    const target = { tabId: tab.id };
+    await chrome.scripting.executeScript({ target, files: ['web.js'] });
+    await chrome.scripting.executeScript({ target, func: () => window.__xbtw && window.__xbtw.run('last') });
+    window.close();
+  } catch (e) {
+    btn.disabled = false;
+    $('webNow').textContent = '这个页面不能翻译（浏览器自带页面、扩展商店等）';
+  }
+});
+
+function showWebCompare() {
+  document.querySelectorAll('#webCompare button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === (cur.webCompare === 'paragraph' ? 'paragraph' : 'sentence'))));
+}
+$('webCompare').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  cur = { ...cur, webCompare: b.dataset.v }; set({ webCompare: b.dataset.v }); showWebCompare();
+});
+let webOpts = null;
+function showWebModels() {
+  const box = $('webModels');
+  box.textContent = '';
+  for (const o of webOpts || []) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = o.label;
+    b.setAttribute('aria-pressed', String(o.svc === cur.webService && (o.model || '') === (cur.webModel || '')));
+    b.addEventListener('click', () => { cur = { ...cur, webService: o.svc, webModel: o.model }; set({ webService: o.svc, webModel: o.model }); showWebModels(); });
+    box.append(b);
+  }
+}
+async function loadWebOpts() {
+  webOpts = await chrome.runtime.sendMessage({ type: 'webOptions' }).catch(() => null);
+  showWebModels();
+}
+chrome.storage.local.get(DEFAULTS, (s) => { cur = { ...DEFAULTS, ...cur, ...s }; showWebCompare(); loadWebOpts(); });

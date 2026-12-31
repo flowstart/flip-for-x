@@ -1,4 +1,8 @@
-// 反转X · 任意网页翻译：右键菜单注入。两种模式——只看中文（译文顶替原文）、双语对照（原文在上、译文在下）。
+// 反转X · 任意网页翻译：右键菜单 / 设置面板「翻译此页」注入。三种看法——只看中文（译文顶替原文）、
+// 段落对照（原文一段、译文一段）、逐句对照（每句原文后紧跟这句的中文）。
+// 逐句对照：段落按句子切开（浏览器自带的 Intl.Segmenter），每句单独送翻，同一段的句子放在同一批里，模型能看到上下文。
+// 段落译文和逐句译文是两个节点，各自用 CSS 按当前模式显示，来回切换不用重翻。
+// 用哪个服务和模型翻译、对照用哪种方式，存在 chrome.storage（webService / webModel / webCompare），译文缓存按服务和模型分开。
 // 只在用户点右键菜单时由后台注入（activeTab），不常驻任何网站。翻译请求走和 X 同一条后台长连接（同一服务链、同一份落盘缓存）。
 (() => {
   if (window.__xbtw) return;
@@ -105,14 +109,67 @@
 
   // ---------------- 状态与样式 ----------------
   let active = false;
-  let mode = 'bilingual'; // normal | bilingual | off
+  let mode = 'bilingual'; // normal | bilingual（段落对照） | sentence（逐句对照） | off
   const root = document.documentElement;
+  // 网页翻译的设置：对照方式、服务、模型（和设置页共用，改了马上生效）
+  const cfg = { webCompare: 'sentence', webService: 'claudecode', webModel: 'haiku', webLastMode: 'compare' };
+  const cfgReady = new Promise((res) => {
+    try { chrome.storage.local.get(cfg, (v) => { Object.assign(cfg, v || {}); res(); }); } catch { res(); }
+  });
+  try {
+    chrome.storage.onChanged.addListener((ch) => {
+      const svcChanged = ('webService' in ch && ch.webService.newValue !== cfg.webService) || ('webModel' in ch && ch.webModel.newValue !== cfg.webModel);
+      for (const k of Object.keys(cfg)) if (k in ch) cfg[k] = ch[k].newValue;
+      if (!active) return;
+      if (svcChanged) retranslate();
+      if ('webCompare' in ch && (mode === 'bilingual' || mode === 'sentence')) setMode(compareMode());
+      pill.update();
+    });
+  } catch {}
+  const compareMode = () => (cfg.webCompare === 'paragraph' ? 'bilingual' : 'sentence');
+  // 译文缓存的键带上服务和模型：换了模型就重翻，不会拿到别的模型的旧译文
+  const pkey = (t) => 'web\u0001zh\u0001' + (cfg.webService ? cfg.webService + ':' + (cfg.webModel || '') : 'chain') + '\u0001' + t;
+  const sentMode = () => mode === 'sentence';
   function setMode(m) {
     mode = m;
     root.classList.toggle('xbtw-normal', m === 'normal');
+    root.classList.toggle('xbtw-sentence', m === 'sentence');
     root.classList.toggle('xbtw-off', m === 'off');
+    if (m !== 'off') {
+      const last = m === 'normal' ? 'normal' : 'compare';
+      if (cfg.webLastMode !== last) { cfg.webLastMode = last; try { chrome.storage.local.set({ webLastMode: last }); } catch {} }
+    }
     pill.update();
-    if (m !== 'off') { units.forEach((u) => { if (u.seen && u.state === 'new') enqueue(u); }); scheduleFlush(); }
+    if (m !== 'off') { units.forEach((u) => { if (u.seen) enqueue(u); }); scheduleFlush(); }
+  }
+  // 换了服务或模型：清掉已显示的译文，看得到的段落按新模型重翻
+  function retranslate() {
+    queue.clear();
+    reqs.clear();
+    inflight = 0;
+    lastError = '';
+    units.forEach((u) => { unrender(u); unrenderS(u); u.state = 'new'; u.sstate = 'new'; u.sents = null; u.tr = ''; });
+    if (mode !== 'off') { units.forEach((u) => { if (u.seen) enqueue(u); }); scheduleFlush(); }
+    pill.update();
+  }
+
+  // ---------------- 切句子 ----------------
+  // 浏览器自带的分句能认出 Mr.、e.g.、3.5 这类不该断的地方。链接标记 <aN>…</aN> 不能被切开：没配对就接着并下一句
+  const segmenter = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter('en', { granularity: 'sentence' }) : null;
+  function splitSents(text) {
+    if (!segmenter) return [text];
+    const out = [];
+    let buf = '';
+    for (const { segment } of segmenter.segment(text)) {
+      buf += segment;
+      if ((buf.match(/<a\d+>/g) || []).length !== (buf.match(/<\/a\d+>/g) || []).length) continue;
+      // 没有字母的碎片（单独的引号、括号、编号）并到前一句
+      if (out.length && !/[A-Za-z\u00C0-\u024F\u0400-\u04FF]{2,}/.test(plain(buf))) out[out.length - 1] += ' ' + buf.trim();
+      else if (buf.trim()) out.push(buf.trim());
+      buf = '';
+    }
+    if (buf.trim()) out.push(buf.trim());
+    return out.length ? out : [text];
   }
 
   const CSS = `
@@ -125,6 +182,16 @@ html.xbtw-normal .xbtw-done>:not([data-xbtw]){display:none!important;}
 html.xbtw-normal .xbtw-done>[data-xbtw="tr"]{margin:0!important;font-size:var(--xbtw-fs)!important;line-height:var(--xbtw-lh)!important;}
 html.xbtw-normal li.xbtw-done::marker{font-size:var(--xbtw-fs);}
 html.xbtw-normal .xbtw-run-hide{display:none!important;}
+html:not(.xbtw-normal) [data-xbtw="nt"]{display:none!important;}
+html.xbtw-normal .xbtw-nhide{display:none!important;}
+html:not(.xbtw-sentence) [data-xbtw="st"]{display:none!important;}
+html.xbtw-sentence [data-xbtw="tr"]{display:none!important;}
+html.xbtw-sentence .xbtw-shide{display:none!important;}
+html.xbtw-sentence [data-xbtw="st"].xbtw-st-lite{display:block!important;margin:.3em 0 0!important;white-space:pre-line!important;min-width:0!important;max-width:100%!important;overflow-wrap:anywhere;}
+[data-xbtw="nt"] a{color:inherit;}
+[data-xbtw="st"] a{color:inherit;text-decoration:underline;text-underline-offset:2px;}
+[data-xbtw="st"] .xbtw-sz{background:rgba(255,210,63,.22);border-radius:3px;padding:0 .15em;box-decoration-break:clone;-webkit-box-decoration-break:clone;}
+[data-xbtw="st"] .xbtw-sz.xbtw-pending{opacity:.55;}
 `;
   function injectStyle() {
     if (document.getElementById('xbtw-style')) return;
@@ -160,7 +227,36 @@ html.xbtw-normal .xbtw-run-hide{display:none!important;}
     return frag;
   }
 
+  // 正文段落（p、li、h1–h6…）换成译文时，不再把原文字号压成 0（有的网页用 ch / em 定宽，字号 0 会把段落压成一个字宽）：
+  // 在原段落后面放一个同标签、同 class 的副本装译文，原段落藏起来，排版和原文一样。
+  // 按钮、表格单元格、短的界面文字不做副本，按原来的方式处理
+  const CLONE_TAGS = /^(P|LI|H[1-6]|BLOCKQUOTE|FIGCAPTION|DIV|DD|DT|SECTION|ARTICLE|ASIDE)$/;
+  function cloneable(u) {
+    if (u.clone !== undefined) return u.clone;
+    u.clone = !u.nodes && CLONE_TAGS.test(u.el.tagName) && !u.el.closest(BTN + ', td, th') && (plain(u.text).match(/\S+/g) || []).length >= 4;
+    return u.clone;
+  }
+  function makeClone(u, kind) {
+    const o = document.createElement(u.el.tagName);
+    o.className = [...u.el.classList].filter((c) => !c.startsWith('xbtw-')).join(' ');
+    const st = u.el.getAttribute('style');
+    if (st) o.setAttribute('style', st);
+    if (u.el.getAttribute('dir')) o.setAttribute('dir', u.el.getAttribute('dir'));
+    o.dataset.xbtw = kind;
+    o.setAttribute('translate', 'no');
+    o.classList.add('notranslate');
+    u.el.after(o);
+    return o;
+  }
+
   function render(u, tr, pending) {
+    // 只看中文：正文段落用副本显示译文
+    if (!pending && cloneable(u)) {
+      if (!u.nout || !u.nout.isConnected) u.nout = makeClone(u, 'nt');
+      u.nout.textContent = '';
+      u.nout.append(build(tr, u.links));
+      u.el.classList.add('xbtw-nhide');
+    }
     if (!u.out || !u.out.isConnected) {
       const o = document.createElement(u.nodes ? 'span' : 'font');
       o.dataset.xbtw = 'tr';
@@ -184,14 +280,56 @@ html.xbtw-normal .xbtw-run-hide{display:none!important;}
     u.out.classList.toggle('xbtw-pending', !!pending);
     if (!pending) {
       if (u.nodes) u.nodes.forEach((n) => { if (n.nodeType === 1) n.classList.add('xbtw-run-hide'); });
-      else u.el.classList.add('xbtw-done');
+      else if (!cloneable(u)) u.el.classList.add('xbtw-done');
     }
   }
 
   function unrender(u) {
     if (u.out) { u.out.remove(); u.out = null; }
+    if (u.nout) { u.nout.remove(); u.nout = null; }
+    if (!u.nodes) u.el.classList.remove('xbtw-nhide');
     if (u.nodes) u.nodes.forEach((n) => { if (n.nodeType === 1) n.classList.remove('xbtw-run-hide'); });
     else u.el.classList.remove('xbtw-done');
+  }
+
+  // 逐句对照：正文段落用副本显示「原句 + 中文」交替的一段，原段落藏起来（原文的加粗、斜体不保留，链接保留）；
+  // 其他（按钮、表格、一段行内内容）原文不动，在后面接上逐句的中文
+  function renderS(u) {
+    if (!u.sents || !u.sents.some((x) => x.tr || x.partial)) return;
+    const full = cloneable(u);
+    if (!u.sout || !u.sout.isConnected) {
+      if (full) u.sout = makeClone(u, 'st');
+      else {
+        const o = document.createElement(u.nodes ? 'span' : 'font');
+        o.dataset.xbtw = 'st';
+        o.setAttribute('translate', 'no');
+        o.className = 'notranslate xbtw-st-lite';
+        if (u.nodes) {
+          const last = u.nodes[u.nodes.length - 1];
+          if (!last.isConnected || last.parentNode !== u.el) return;
+          u.el.insertBefore(o, (u.out && u.out.parentNode === u.el ? u.out : last).nextSibling);
+        } else u.el.append(o);
+        u.sout = o;
+      }
+    }
+    const o = u.sout;
+    o.textContent = '';
+    u.sents.forEach((x, i) => {
+      const z = x.tr || x.partial;
+      if (full) {
+        if (i) o.append(' ');
+        const so = document.createElement('span'); so.className = 'xbtw-so'; so.append(build(x.text, u.links)); o.append(so);
+        if (z) { const sz = document.createElement('span'); sz.className = 'xbtw-sz' + (x.tr ? '' : ' xbtw-pending'); sz.append(build(z, u.links)); o.append(' ', sz); }
+      } else if (z) {
+        if (o.childNodes.length) o.append(' ');
+        const sz = document.createElement('span'); sz.className = 'xbtw-sz' + (x.tr ? '' : ' xbtw-pending'); sz.append(build(z, u.links)); o.append(sz);
+      }
+    });
+    if (full) u.el.classList.add('xbtw-shide');
+  }
+  function unrenderS(u) {
+    if (u.sout) { u.sout.remove(); u.sout = null; }
+    if (!u.nodes) u.el.classList.remove('xbtw-shide');
   }
 
   // ---------------- 发现段落 ----------------
@@ -229,6 +367,8 @@ html.xbtw-normal .xbtw-run-hide{display:none!important;}
       if (text.length < 4 || !wantZh(text)) continue;
       // 按钮、导航链接里的短文字（Try ChatGPT、Log in、Learn more）不翻：意义不大，还会把按钮撑乱
       if ((plain(text).match(/\S+/g) || []).length <= 3 && (f.el.closest(BTN) || /^<a0>[\s\S]*<\/a0>$/.test(text))) continue;
+      // 几个按钮、链接挨在一起的短文字（Contact sales  Try Claude）：整段都是链接，没有链接外的文字，也不翻
+      if ((plain(text).match(/\S+/g) || []).length <= 6 && !text.replace(/<a(\d+)>[\s\S]*?<\/a\1>/g, '').trim()) continue;
       const map = f.nodes ? runUnit : leafUnit;
       const k = f.nodes ? f.nodes.find((n) => n.nodeType === 1 || n.nodeValue.trim()) : f.el;
       let u = map.get(k);
@@ -236,21 +376,22 @@ html.xbtw-normal .xbtw-run-hide{display:none!important;}
         if (u.state === 'tiny') { u.state = 'new'; (f.el.__xbtwUnits = f.el.__xbtwUnits || []).push(u); io.observe(f.el); continue; }
         if (u.text === text) {
           // 页面重渲染把我们的译文节点弄丢了：用已有译文补回去，不再请求
-          if (u.tr && (!u.out || !u.out.isConnected)) { u.out = null; render(u, u.tr); }
+          if (u.tr && (!u.out || !u.out.isConnected || (u.nout && !u.nout.isConnected))) { u.out = null; u.nout = null; render(u, u.tr); }
+          if (u.sents && (!u.sout || !u.sout.isConnected)) { u.sout = null; renderS(u); }
           continue;
         }
-        unrender(u); // 原文变了：重新翻
-        Object.assign(u, { nodes: f.nodes, text, links, key: 'web\u0001zh\u0001' + text, state: 'new', tr: '' });
+        unrender(u); unrenderS(u); // 原文变了：重新翻
+        Object.assign(u, { nodes: f.nodes, text, links, state: 'new', tr: '', sstate: 'new', sents: null, clone: undefined });
       } else {
         // 页面重渲染换了节点、我们上次插的译文还挂着：先清掉，免得出现两份
         if (f.nodes) { const nx = f.nodes[f.nodes.length - 1].nextSibling; if (nx && nx.dataset && nx.dataset.xbtw === 'tr') nx.remove(); }
         else f.el.querySelectorAll(':scope > [data-xbtw="tr"]').forEach((n) => n.remove());
-        u = { el: f.el, nodes: f.nodes, text, links, key: 'web\u0001zh\u0001' + text, state: 'new', tr: '', out: null, seen: false };
+        u = { el: f.el, nodes: f.nodes, text, links, state: 'new', tr: '', out: null, seen: false, sstate: 'new', sents: null, sout: null };
         map.set(k, u);
         units.push(u);
       }
-      const hit = mem.get(u.key);
-      if (hit !== undefined) { u.state = hit ? 'done' : 'same'; u.tr = hit; if (hit) render(u, hit); continue; }
+      const hit = mem.get(pkey(text));
+      if (hit !== undefined && !sentMode()) { u.state = hit ? 'done' : 'same'; u.tr = hit; if (hit) render(u, hit); continue; }
       (f.el.__xbtwUnits = f.el.__xbtwUnits || []).push(u);
       io.observe(f.el);
     }
@@ -270,6 +411,7 @@ html.xbtw-normal .xbtw-run-hide{display:none!important;}
   // ---------------- 请求队列 ----------------
   const MAX_INFLIGHT = 6;
   const MAX_ITEMS = 16;
+  const MAX_SENTS = 40; // 逐句对照：一条是一句，一批多放些
   const MAX_CHARS = 3000;
   const mem = new Map(); // 本页内存缓存：key → 译文
   const queue = new Map(); // key → [unit...]
@@ -280,12 +422,55 @@ html.xbtw-normal .xbtw-run-hide{display:none!important;}
   let port = null;
   let lastError = '';
 
+  // 队列里的每一项是一个「目标」：段落 {u, text} 或句子 {u, i, text}，同样的原文只送一次
+  function addTarget(key, t) {
+    const list = queue.get(key);
+    if (list) list.push(t); else queue.set(key, [t]);
+  }
   function enqueue(u) {
+    if (sentMode()) return enqueueS(u);
     if (u.state !== 'new') return;
-    if (mem.has(u.key)) { u.tr = mem.get(u.key); u.state = u.tr ? 'done' : 'same'; if (u.tr) render(u, u.tr); return; }
+    const key = pkey(u.text);
+    if (mem.has(key)) { u.tr = mem.get(key); u.state = u.tr ? 'done' : 'same'; if (u.tr) render(u, u.tr); return; }
     u.state = 'queued';
-    const list = queue.get(u.key);
-    if (list) list.push(u); else queue.set(u.key, [u]);
+    addTarget(key, { u, text: u.text });
+  }
+  function enqueueS(u) {
+    if (u.sstate !== 'new') return;
+    if (!u.sents) u.sents = splitSents(u.text).map((t) => ({ text: t, tr: null, partial: '' }));
+    let left = 0;
+    u.sents.forEach((x, i) => {
+      if (x.tr != null) return;
+      const key = pkey(x.text);
+      if (mem.has(key)) { x.tr = mem.get(key); return; }
+      left++;
+      addTarget(key, { u, i, text: x.text });
+    });
+    u.sstate = left ? 'queued' : 'done';
+    renderS(u);
+  }
+  // 一个目标收到译文（pending：还在流式输出的半句）
+  function apply(t, text, pending) {
+    const u = t.u;
+    if (t.i === undefined) {
+      if (pending) { if (u.el.isConnected) render(u, text, true); return; }
+      if (!text) { u.state = 'same'; if (u.out) unrender(u); return; }
+      u.state = 'done'; u.tr = text;
+      if (u.el.isConnected) render(u, text);
+      return;
+    }
+    const x = u.sents && u.sents[t.i];
+    if (!x) return;
+    if (pending) x.partial = text; else { x.tr = text; x.partial = ''; }
+    if (!pending && u.sents.every((y) => y.tr != null)) u.sstate = 'done';
+    if (u.el.isConnected) renderS(u);
+  }
+  function fail(t) {
+    const u = t.u;
+    if (t.i === undefined) { u.state = 'failed'; if (u.out) unrender(u); return; }
+    if (u.sents && u.sents[t.i]) u.sents[t.i].partial = '';
+    u.sstate = 'failed';
+    if (u.el.isConnected) renderS(u);
   }
 
   function getPort() {
@@ -295,7 +480,7 @@ html.xbtw-normal .xbtw-run-hide{display:none!important;}
     port.onDisconnect.addListener(() => {
       port = null;
       // 后台被回收：没回来的重新排队
-      for (const b of reqs.values()) for (const it of b) if (!it.got) it.units.forEach((u) => { u.state = 'new'; enqueue(u); });
+      for (const b of reqs.values()) for (const it of b) if (!it.got) it.targets.forEach((t) => addTarget(it.key, t));
       reqs.clear();
       inflight = 0;
       scheduleFlush();
@@ -311,13 +496,14 @@ html.xbtw-normal .xbtw-run-hide{display:none!important;}
     while (inflight < MAX_INFLIGHT && queue.size) {
       const batch = [];
       let chars = 0;
-      for (const [key, us] of queue) {
-        const live = us.filter((u) => u.el.isConnected);
+      const maxItems = sentMode() ? MAX_SENTS : MAX_ITEMS;
+      for (const [key, ts] of queue) {
+        const live = ts.filter((t) => t.u.el.isConnected);
         if (!live.length) { queue.delete(key); continue; }
         const len = live[0].text.length;
-        if (batch.length && (batch.length >= MAX_ITEMS || chars + len > MAX_CHARS)) break;
+        if (batch.length && (batch.length >= maxItems || chars + len > MAX_CHARS)) break;
         queue.delete(key);
-        batch.push({ key, text: live[0].text, units: live, got: false });
+        batch.push({ key, text: live[0].text, targets: live, got: false });
         chars += len;
       }
       if (!batch.length) break;
@@ -331,7 +517,7 @@ html.xbtw-normal .xbtw-run-hide{display:none!important;}
         inflight--;
         if (!alive()) { pill.error('反转X刚更新过，刷新页面后再右键翻译'); return; }
         port = null;
-        batch.forEach((b) => b.units.forEach((u) => { u.state = 'new'; enqueue(u); }));
+        batch.forEach((b) => b.targets.forEach((t) => addTarget(b.key, t)));
         return scheduleFlush();
       }
     }
@@ -348,17 +534,17 @@ html.xbtw-normal .xbtw-run-hide{display:none!important;}
       if (m.type === 'item') {
         b.got = true;
         // 模型原样返回（人名、代码、作者栏这类没东西可译的）：不显示，免得原文旁边再重复一遍
-        if (same(m.text, b.text)) { mem.set(b.key, ''); b.units.forEach((u) => { u.state = 'same'; if (u.out) unrender(u); }); return pill.update(); }
-        mem.set(b.key, m.text);
-        b.units.forEach((u) => { u.state = 'done'; u.tr = m.text; if (u.el.isConnected) render(u, m.text); });
+        const tr = same(m.text, b.text) ? '' : m.text;
+        mem.set(b.key, tr);
+        b.targets.forEach((t) => apply(t, tr, false));
       } else {
         const t = m.text.replace(/<\/?a?\d*$/, '');
-        b.units.forEach((u) => { if (u.el.isConnected) render(u, t, true); });
+        b.targets.forEach((x) => apply(x, t, true));
       }
     } else if (m.type === 'done') {
       reqs.delete(m.req);
       inflight--;
-      for (const b of batch) if (!b.got) b.units.forEach((u) => { u.state = 'failed'; if (u.out) unrender(u); });
+      for (const b of batch) if (!b.got) b.targets.forEach(fail);
       if (m.error) lastError = m.error;
       scheduleFlush();
     }
@@ -370,16 +556,19 @@ html.xbtw-normal .xbtw-run-hide{display:none!important;}
   const alive = () => { try { return !!chrome.runtime.id; } catch { return false; } };
 
   // ---------------- 右下角控制条 ----------------
+  // 平时只有「译文 / 对照 / 原文」；点 ⋯ 展开高级选项：对照方式、用哪个模型翻译
   const pill = (() => {
-    let host = null, sh = null;
+    let host = null, sh = null, open = false, opts = null;
     const ensure = () => {
       if (host && host.isConnected) return;
       host = document.createElement('div');
       host.dataset.xbtw = 'pill';
       host.setAttribute('translate', 'no');
-      host.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;all:initial;position:fixed;right:16px;bottom:16px;z-index:2147483647;';
+      host.style.cssText = 'all:initial;position:fixed;right:16px;bottom:16px;z-index:2147483647;';
       sh = host.attachShadow({ mode: 'open' });
       sh.innerHTML = `<style>
+        :host{font:600 12px/1 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+        .w{display:flex;flex-direction:column;align-items:flex-end;gap:8px}
         .p{display:flex;align-items:center;gap:6px;padding:5px 6px 5px 12px;border-radius:999px;background:#1A1A18;color:#fff;font:600 12px/1 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.25);user-select:none}
         .n{color:#FFD23F;margin-right:2px;white-space:nowrap}
         .seg{display:flex;background:#33332F;border-radius:999px;padding:2px}
@@ -387,23 +576,76 @@ html.xbtw-normal .xbtw-run-hide{display:none!important;}
         .seg button[aria-pressed="true"]{background:#FFD23F;color:#1A1A18}
         .st{color:#BDB8AD;font-weight:400;min-width:0;white-space:nowrap}
         .st.err{color:#FF9B85}
-        .x{border:0;background:none;color:#BDB8AD;font:inherit;font-size:15px;cursor:pointer;padding:2px 6px}
-        .x:hover,.seg button:hover{color:#fff}
+        .x,.more{border:0;background:none;color:#BDB8AD;font:inherit;font-size:15px;cursor:pointer;padding:2px 6px;border-radius:999px}
+        .more[aria-expanded="true"]{background:#33332F;color:#fff}
+        .x:hover,.more:hover,.seg button:hover{color:#fff}
         .seg button[aria-pressed="true"]:hover{color:#1A1A18}
-      </style><div class="p"><span class="n">反转X</span><div class="seg"><button data-m="normal" title="译文顶替原文">译文</button><button data-m="bilingual" title="原文在上、译文在下">双语</button><button data-m="off" title="看原文">原文</button></div><span class="st"></span><button class="x" title="关掉翻译，页面恢复原样">×</button></div>`;
-      sh.querySelector('.seg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setMode(b.dataset.m); });
+        .panel{width:300px;max-height:60vh;overflow:auto;box-sizing:border-box;background:#1A1A18;color:#fff;border-radius:16px;padding:12px 14px 6px;box-shadow:0 8px 28px rgba(0,0,0,.3);font:13px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+        .panel[hidden]{display:none}
+        .h{color:#BDB8AD;font-size:12px;margin:0 0 7px}
+        .chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+        .chips button{border:1px solid #44443F;background:none;color:#E8E4DA;font:inherit;font-size:12px;padding:4px 10px;border-radius:999px;cursor:pointer}
+        .chips button:hover{border-color:#8A857A}
+        .chips button[aria-pressed="true"]{background:#FFD23F;border-color:#FFD23F;color:#1A1A18;font-weight:600}
+        .chips small{display:block;font-size:11px;color:#8A857A;font-weight:400}
+        button:focus-visible{outline:2px solid #FFD23F;outline-offset:2px}
+      </style><div class="w"><div class="panel" hidden>
+        <div class="h">对照方式</div>
+        <div class="chips" data-k="compare"><button data-v="sentence">逐句对照</button><button data-v="paragraph">段落对照</button></div>
+        <div class="h">翻译模型</div>
+        <div class="chips" data-k="model"></div>
+      </div><div class="p"><span class="n">反转X</span><div class="seg"><button data-m="normal" title="只看中文">译文</button><button data-m="compare" title="中英对照">对照</button><button data-m="off" title="看原文">原文</button></div><span class="st"></span><button class="more" title="高级选项" aria-expanded="false">⋯</button><button class="x" title="关掉翻译，页面恢复原样">×</button></div></div>`;
+      sh.querySelector('.seg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setMode(b.dataset.m === 'compare' ? compareMode() : b.dataset.m); });
       sh.querySelector('.x').addEventListener('click', stop);
+      sh.querySelector('.more').addEventListener('click', () => toggle(!open));
+      sh.querySelector('[data-k="compare"]').addEventListener('click', (e) => {
+        const b = e.target.closest('button'); if (!b) return;
+        cfg.webCompare = b.dataset.v;
+        try { chrome.storage.local.set({ webCompare: b.dataset.v }); } catch {}
+        setMode(compareMode());
+      });
+      sh.querySelector('[data-k="model"]').addEventListener('click', (e) => {
+        const b = e.target.closest('button'); if (!b || !opts) return;
+        const o = opts[+b.dataset.i];
+        if (!o || (o.svc === cfg.webService && (o.model || '') === (cfg.webModel || ''))) return;
+        try { chrome.storage.local.set({ webService: o.svc, webModel: o.model }); } catch {} // onChanged 里会重翻
+      });
+      host.addEventListener('keydown', (e) => { if (e.key === 'Escape' && open) { e.stopPropagation(); toggle(false); } });
       (document.body || root).append(host);
     };
+    function toggle(v) {
+      open = v;
+      sh.querySelector('.panel').hidden = !v;
+      sh.querySelector('.more').setAttribute('aria-expanded', String(v));
+      if (v) {
+        drawOptions();
+        try { chrome.runtime.sendMessage({ type: 'webOptions' }).then((r) => { if (Array.isArray(r)) { opts = r; drawOptions(); } }, () => {}); } catch {}
+      }
+    }
+    function drawOptions() {
+      sh.querySelectorAll('[data-k="compare"] button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === (cfg.webCompare === 'paragraph' ? 'paragraph' : 'sentence'))));
+      const box = sh.querySelector('[data-k="model"]');
+      box.textContent = '';
+      for (const [i, o] of (opts || []).entries()) {
+        const b = document.createElement('button');
+        b.dataset.i = i;
+        b.textContent = o.label;
+        b.setAttribute('aria-pressed', String(o.svc === cfg.webService && (o.model || '') === (cfg.webModel || '')));
+        box.append(b);
+      }
+      if (!opts) box.textContent = '…';
+    }
     let errText = '';
     return {
       update() {
         if (!active) return;
         ensure();
-        sh.querySelectorAll('.seg button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.m === mode)));
+        const cmp = mode === 'bilingual' || mode === 'sentence';
+        sh.querySelectorAll('.seg button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.m === mode || (b.dataset.m === 'compare' && cmp))));
+        if (open) drawOptions();
         const st = sh.querySelector('.st');
         const busy = queue.size + [...reqs.values()].reduce((n, b) => n + b.filter((x) => !x.got).length, 0);
-        const done = units.filter((u) => u.state === 'done').length;
+        const done = sentMode() ? units.filter((u) => u.sstate === 'done' && u.sents && u.sents.some((x) => x.tr)).length : units.filter((u) => u.state === 'done').length;
         if (errText) { st.textContent = errText; st.className = 'st err'; return; }
         st.className = 'st';
         if (busy) st.textContent = `翻译中 ${busy}`;
@@ -412,7 +654,7 @@ html.xbtw-normal .xbtw-run-hide{display:none!important;}
         st.title = lastError || '';
       },
       error(t) { errText = t; ensure(); this.update(); },
-      remove() { if (host) host.remove(); host = null; },
+      remove() { if (host) host.remove(); host = null; open = false; },
     };
   })();
 
@@ -433,11 +675,11 @@ html.xbtw-normal .xbtw-run-hide{display:none!important;}
     clearTimeout(scanTimer);
     scanTimer = 0;
     queue.clear();
-    units.forEach((u) => { unrender(u); if (u.state !== 'done') u.state = 'new'; });
+    units.forEach((u) => { unrender(u); unrenderS(u); if (u.state !== 'done') u.state = 'new'; u.sstate = 'new'; u.sents = null; });
     units.length = 0;
     leafUnit = new WeakMap();
     runUnit = new WeakMap();
-    root.classList.remove('xbtw-normal', 'xbtw-off');
+    root.classList.remove('xbtw-normal', 'xbtw-sentence', 'xbtw-off');
     pill.remove();
   }
 
@@ -514,10 +756,13 @@ html.xbtw-normal .xbtw-run-hide{display:none!important;}
   }
 
   window.__xbtw = {
-    run(m, selText) {
+    // m：normal（只看中文）| compare（按设置的对照方式）| last（上次用的看法）| bilingual / sentence（老的调用方式）
+    async run(m, selText) {
       if (selText !== undefined && m === 'selection') return selection(selText);
-      if (/(^|\.)(x|twitter)\.com$/.test(location.hostname)) return toast('X 上反转X已经在自动翻译帖子，不用右键翻译整页');
-      start(m === 'normal' ? 'normal' : 'bilingual');
+      if (/(^|\.)(x|twitter)\.com$/.test(location.hostname)) return toast('X 上反转X已经在自动翻译帖子，不用另外翻译整页');
+      await cfgReady;
+      if (m === 'last') m = cfg.webLastMode === 'normal' ? 'normal' : 'compare';
+      start(m === 'normal' ? 'normal' : m === 'compare' ? compareMode() : m === 'sentence' ? 'sentence' : 'bilingual');
     },
   };
 })();
