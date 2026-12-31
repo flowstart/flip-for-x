@@ -1,5 +1,5 @@
 // 反转X · 任意网页翻译：右键菜单 / 设置面板「翻译此页」注入。三种看法——只看中文（译文顶替原文）、
-// 段落对照（原文一段、译文一段）、逐句对照（每句原文后紧跟这句的中文）。
+// 段落对照（原文一段、译文一段）、逐句对照（每句英文一行、这句的中文在下面一行）。
 // 逐句对照：段落按句子切开（浏览器自带的 Intl.Segmenter），每句单独送翻，同一段的句子放在同一批里，模型能看到上下文。
 // 段落译文和逐句译文是两个节点，各自用 CSS 按当前模式显示，来回切换不用重翻。
 // 用哪个服务和模型翻译、对照用哪种方式，存在 chrome.storage（webService / webModel / webCompare），译文缓存按服务和模型分开。
@@ -190,8 +190,11 @@ html.xbtw-sentence .xbtw-shide{display:none!important;}
 html.xbtw-sentence [data-xbtw="st"].xbtw-st-lite{display:block!important;margin:.3em 0 0!important;white-space:pre-line!important;min-width:0!important;max-width:100%!important;overflow-wrap:anywhere;}
 [data-xbtw="nt"] a{color:inherit;}
 [data-xbtw="st"] a{color:inherit;text-decoration:underline;text-underline-offset:2px;}
-[data-xbtw="st"] .xbtw-sz{background:rgba(255,210,63,.22);border-radius:3px;padding:0 .15em;box-decoration-break:clone;-webkit-box-decoration-break:clone;}
-[data-xbtw="st"] .xbtw-sz.xbtw-pending{opacity:.55;}
+[data-xbtw="st"] .xbtw-pair{display:block!important;margin:0 0 .6em!important;}
+[data-xbtw="st"] .xbtw-pair:last-child{margin-bottom:0!important;}
+[data-xbtw="st"] .xbtw-so,[data-xbtw="st"] .xbtw-sz{display:block!important;}
+[data-xbtw="st"] .xbtw-sz{opacity:.78;margin-top:.15em!important;}
+[data-xbtw="st"] .xbtw-sz.xbtw-pending{opacity:.45;}
 `;
   function injectStyle() {
     if (document.getElementById('xbtw-style')) return;
@@ -292,8 +295,8 @@ html.xbtw-sentence [data-xbtw="st"].xbtw-st-lite{display:block!important;margin:
     else u.el.classList.remove('xbtw-done');
   }
 
-  // 逐句对照：正文段落用副本显示「原句 + 中文」交替的一段，原段落藏起来（原文的加粗、斜体不保留，链接保留）；
-  // 其他（按钮、表格、一段行内内容）原文不动，在后面接上逐句的中文
+  // 逐句对照：正文段落用副本显示，每句一对——英文一行，中文在下面一行；原段落藏起来（原文的加粗、斜体不保留，链接保留）。
+  // 其他（按钮、表格、一段行内内容）原文不动，在后面接上逐句的中文，一句一行
   function renderS(u) {
     if (!u.sents || !u.sents.some((x) => x.tr || x.partial)) return;
     const full = cloneable(u);
@@ -314,17 +317,14 @@ html.xbtw-sentence [data-xbtw="st"].xbtw-st-lite{display:block!important;margin:
     }
     const o = u.sout;
     o.textContent = '';
-    u.sents.forEach((x, i) => {
-      const z = x.tr || x.partial;
-      if (full) {
-        if (i) o.append(' ');
-        const so = document.createElement('span'); so.className = 'xbtw-so'; so.append(build(x.text, u.links)); o.append(so);
-        if (z) { const sz = document.createElement('span'); sz.className = 'xbtw-sz' + (x.tr ? '' : ' xbtw-pending'); sz.append(build(z, u.links)); o.append(' ', sz); }
-      } else if (z) {
-        if (o.childNodes.length) o.append(' ');
-        const sz = document.createElement('span'); sz.className = 'xbtw-sz' + (x.tr ? '' : ' xbtw-pending'); sz.append(build(z, u.links)); o.append(sz);
-      }
-    });
+    const zh = (x) => { const sz = document.createElement('span'); sz.className = 'xbtw-sz' + (x.tr ? '' : ' xbtw-pending'); sz.append(build(x.tr || x.partial, u.links)); return sz; };
+    for (const x of u.sents) {
+      const pair = document.createElement('span');
+      pair.className = 'xbtw-pair';
+      if (full) { const so = document.createElement('span'); so.className = 'xbtw-so'; so.append(build(x.text, u.links)); pair.append(so); }
+      if (x.tr || x.partial) pair.append(zh(x));
+      if (pair.childNodes.length) o.append(pair);
+    }
     if (full) u.el.classList.add('xbtw-shide');
   }
   function unrenderS(u) {
