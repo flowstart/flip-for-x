@@ -264,6 +264,8 @@ function syncMenus() {
 }
 chrome.runtime.onInstalled.addListener(syncMenus);
 chrome.runtime.onStartup.addListener(syncMenus);
+// 有的浏览器（比如 Electron 做的 AI Browser）不发 onInstalled / onStartup：后台每次启动都同步一次，removeAll 后重建，不会重复
+syncMenus();
 chrome.storage.onChanged.addListener((ch) => { if (ch.webOn) syncMenus(); });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
